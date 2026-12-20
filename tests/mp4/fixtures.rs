@@ -1,9 +1,7 @@
 //! Per-fixture behaviour: what each FFmpeg fixture exists to cover.
 
 use containr::mp4::Demuxer;
-use containr::{
-    ChapterSource, CodecConfig, Error, FourCc, MetadataKey, MetadataScope, Packet, TrackKind,
-};
+use containr::{ChapterSource, CodecConfig, FourCc, MetadataKey, MetadataScope, Packet, TrackKind};
 
 use crate::common::{self, Fixture, array, int, ratio, text};
 
@@ -307,14 +305,20 @@ fn mov_title_is_a_raw_udta_item() {
 }
 
 #[test]
-fn fragmented_mp4_is_refused_by_name() {
+fn fragmented_mp4_demuxes_packets() {
     let Some(fx) = common::fixture("fragmented.mp4") else {
         return;
     };
-    match Demuxer::open_path(&fx.path) {
-        Err(Error::InFile { source, .. }) => {
-            assert!(matches!(*source, Error::Fragmented { .. }), "{source}");
-        }
-        other => panic!("expected a Fragmented error, got {:?}", other.map(|_| ())),
+    let mut demuxer = Demuxer::open_path(&fx.path).expect("fragmented mp4 opens");
+    assert!(!demuxer.tracks().is_empty(), "fragmented mp4 has tracks");
+    let mut count = 0usize;
+    for packet in demuxer.packets() {
+        let pkt = packet.expect("valid fragment packet");
+        let bytes = demuxer
+            .read_packet(&pkt)
+            .expect("readable fragment payload");
+        assert_eq!(bytes.len(), pkt.size as usize);
+        count += 1;
     }
+    assert!(count > 0, "fragmented mp4 yields packets");
 }

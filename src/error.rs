@@ -21,6 +21,10 @@ pub enum Container {
     /// WebM output, which holds a subset of Matroska. Demux errors use
     /// [`Container::Matroska`].
     WebM,
+    /// HLS (`.m3u8`) adaptive streaming playlist.
+    Hls,
+    /// DASH (`.mpd`) adaptive streaming manifest.
+    Dash,
 }
 
 impl Container {
@@ -30,6 +34,8 @@ impl Container {
             Self::Mp4 => "MP4/MOV",
             Self::Matroska => "Matroska/WebM",
             Self::WebM => "WebM",
+            Self::Hls => "HLS",
+            Self::Dash => "DASH",
         }
     }
 
@@ -37,7 +43,8 @@ impl Container {
     pub const fn unit(self) -> &'static str {
         match self {
             Self::Mp4 => "box",
-            Self::Matroska | Self::WebM => "element",
+            Self::Matroska | Self::WebM | Self::Dash => "element",
+            Self::Hls => "tag",
         }
     }
 
@@ -47,6 +54,8 @@ impl Container {
             Self::Mp4 => "output.mp4",
             Self::Matroska => "output.mkv",
             Self::WebM => "output.webm",
+            Self::Hls => "playlist.m3u8",
+            Self::Dash => "manifest.mpd",
         }
     }
 }

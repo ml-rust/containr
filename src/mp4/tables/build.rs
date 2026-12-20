@@ -4,6 +4,7 @@ use mp4_atom::{Co64, Ctts, Stco, Stsc, Stss, Stsz, Stts};
 
 use crate::error::{Error, Result};
 use crate::mp4::boxes::{RawBox, collect_children};
+use crate::mp4::fragment::FragmentSample;
 use crate::mp4::sample_entry::parse_stsd;
 use crate::mp4::tables::chunk::ChunkMap;
 use crate::mp4::tables::size::SampleSizes;
@@ -26,6 +27,21 @@ pub(crate) struct SampleTables {
     pub chunks: ChunkMap,
     pub sizes: SampleSizes,
     pub sync: SyncSamples,
+    /// Samples appended from `moof` fragments after the `stbl` samples.
+    pub fragment_samples: Vec<FragmentSample>,
+}
+
+impl SampleTables {
+    /// Append one fragment sample after this track's `stbl` samples.
+    pub fn push_fragment_sample(&mut self, sample: FragmentSample) {
+        self.fragment_samples.push(sample);
+    }
+
+    /// Total number of samples across `stbl` and appended fragments.
+    pub fn total_sample_count(&self) -> u64 {
+        self.sample_count
+            .saturating_add(self.fragment_samples.len() as u64)
+    }
 }
 
 /// The `stbl` children this demuxer reads, each at most once.
@@ -190,6 +206,7 @@ pub(crate) fn parse_stbl(
             chunks,
             sizes,
             sync,
+            fragment_samples: Vec::new(),
         },
     ))
 }

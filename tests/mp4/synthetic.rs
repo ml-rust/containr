@@ -182,16 +182,15 @@ fn synthetic_unknown_track_id_names_the_available_ids() {
 }
 
 #[test]
-fn synthetic_fragment_is_refused_by_name() {
+fn synthetic_empty_moof_is_rejected_by_name() {
     let (mut bytes, _) = synth::movie(true);
     bytes.extend([0, 0, 0, 8, b'm', b'o', b'o', b'f']);
     match Demuxer::open(Cursor::new(bytes)) {
-        Err(err @ Error::Fragmented { .. }) => {
+        Err(err) => {
             let message = err.to_string();
             assert!(message.contains("moof"), "{message}");
-            assert!(message.contains("ffmpeg"), "{message}");
         }
-        other => panic!("expected Fragmented, got {:?}", other.map(|_| ())),
+        Ok(_) => panic!("expected error for empty moof missing mfhd"),
     }
 }
 

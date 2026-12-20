@@ -17,6 +17,10 @@ default = []
 mp4 = ["dep:mp4-atom"]
 # Matroska and WebM demux and mux. The EBML reader and writer are containr's own.
 mkv = ["dep:miniz_oxide"]
+# HLS (RFC 8216 .m3u8) master and media playlist parser.
+hls = []
+# MPEG-DASH (.mpd) manifest parser.
+dash = []
 
 [dependencies]
 # Pinned: the demuxer decodes boxes through this crate's public types, and a
@@ -43,3 +47,11 @@ required-features = ["mp4", "mkv"]
 [[test]]
 name = "mkv_mux"
 required-features = ["mp4", "mkv"]
+
+[[test]]
+name = "fmp4_push"
+required-features = ["mp4", "mkv"]
+
+[[test]]
+name = "hls_dash"
+required-features = ["hls", "dash"]

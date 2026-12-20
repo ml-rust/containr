@@ -8,6 +8,7 @@ use mp4_atom::Mvhd;
 use crate::error::{Error, Result};
 use crate::metadata::{Chapter, MetadataItem};
 use crate::mp4::boxes::{RawBox, collect_children};
+use crate::mp4::fragment::{FragmentDefaults, parse_mvex};
 use crate::mp4::metadata::{parse_meta, parse_udta};
 use crate::mp4::tables::SampleTables;
 use crate::mp4::trak::parse_trak;
@@ -23,6 +24,8 @@ pub(crate) struct Movie {
     pub tables: Vec<Arc<SampleTables>>,
     pub metadata: Vec<MetadataItem>,
     pub chapters: Vec<Chapter>,
+    /// Defaults from `moov/mvex`, present for fragmented MP4 init segments.
+    pub fragment_defaults: Option<FragmentDefaults>,
 }
 
 /// Parse a whole `moov` box read from `offset` in the input.
@@ -34,6 +37,7 @@ pub(crate) fn parse_moov(bytes: &[u8], offset: u64) -> Result<Movie> {
     let mut traks = Vec::new();
     let mut metadata = Vec::new();
     let mut chapters = Vec::new();
+    let mut fragment_defaults = None;
     for child in &children {
         match &child.kind.0 {
             b"mvhd" => {
@@ -48,10 +52,14 @@ pub(crate) fn parse_moov(bytes: &[u8], offset: u64) -> Result<Movie> {
             }
             b"trak" => traks.push(*child),
             b"mvex" => {
-                return Err(Error::Fragmented {
-                    path: "moov/mvex".to_owned(),
-                    offset: child.offset,
-                });
+                if fragment_defaults.is_some() {
+                    return Err(Error::mp4_malformed(
+                        "moov/mvex",
+                        child.offset,
+                        "the box appears twice in moov",
+                    ));
+                }
+                fragment_defaults = Some(parse_mvex(child, "moov/mvex")?);
             }
             b"udta" => {
                 let udta = parse_udta(child, "moov/udta")?;
@@ -89,6 +97,7 @@ pub(crate) fn parse_moov(bytes: &[u8], offset: u64) -> Result<Movie> {
         tables,
         metadata,
         chapters,
+        fragment_defaults,
     })
 }
 

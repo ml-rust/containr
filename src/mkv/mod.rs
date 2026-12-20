@@ -41,6 +41,7 @@ mod index;
 mod info;
 mod mux;
 mod packets;
+mod push;
 mod segment;
 mod source;
 mod tags;
@@ -62,5 +63,6 @@ pub use mux::{
     TrackSpec, tags_from_mp4,
 };
 pub use packets::{Packets, TrackPackets};
+pub use push::PushDemuxer;
 pub use segment::MAX_ELEMENT_SIZE;
 pub use timing::{TrackTiming, first_track_timing};

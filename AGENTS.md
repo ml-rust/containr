@@ -29,7 +29,9 @@ This table is the single source of truth on what works. NEVER describe a roadmap
 | ---------- | ------- |
 | Crate, CI, release workflows | Implemented |
 | MP4/MOV demux (`mp4`): tracks, sample tables, packets, raw edit lists, `udta`/`meta` metadata, `chpl` and chapter-track chapters, `colr` colour tags (`nclx`, `nclc`) | Implemented |
-| Fragmented MP4 (`moof`) demux | Roadmap |
+| Fragmented MP4 (`moof`) demux (`mp4`): `moov/mvex` defaults, `moof` (`mfhd`, `traf`, `tfhd`, `tfdt`, `trun`), top-level `sidx` segment indexes, bounded aggregate samples and bytes | Implemented |
+| Sans-I/O streaming `PushDemuxer` (`mp4`, `mkv`): chunked MP4/fMP4 and MKV/WebM demux capped by `max_buffered_bytes` | Implemented |
+| Adaptive manifest parsers (`hls`, `dash`): HLS (RFC 8216 `.m3u8`) master and media playlists, MPEG-DASH (`.mpd`) manifests | Implemented |
 | Track timing read with no sample tables (`mp4`): `mp4::first_track_timing`, the `mdhd` timescale and raw edit list of the first track of a kind. Reads only `moov`, so it accepts a fragmented file and yields no packets | Implemented |
 | MP4/MOV mux (`mp4`): `ftyp`, `mdat`, `moov`, faststart, chunk interleave, `stts`, `ctts`, `cslg`, `stsc`, `stsz`, `stco`/`co64`, `stss`, edit lists, `udta`/`meta`/`keys` metadata, `chpl` and chapter-track chapters, `nclx` `colr` colour tags, named refusals | Implemented |
 | MKV/WebM demux (`mkv`): EBML header, `SeekHead`, `Info`, `Tracks`, Clusters of known and unknown size, `SimpleBlock` and `BlockGroup`, Xiph, EBML and fixed lacing, `Cues`, `Chapters`, `Tags`, `Attachments`, `Video/Colour` tags | Implemented |

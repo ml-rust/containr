@@ -1,8 +1,10 @@
 //! The MP4/MOV demuxer: top-level box scan, `moov` parse, packet reads.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
 
 use mp4_atom::{Decode, Ftyp, Header};
 
@@ -10,6 +12,9 @@ use crate::error::{Error, Result};
 use crate::metadata::{Chapter, MetadataItem};
 use crate::mp4::boxes::RawBox;
 use crate::mp4::chapters::read_chapter_track;
+use crate::mp4::fragment::{
+    MAX_FRAGMENT_SAMPLES, MAX_MOOF_SIZE, MAX_SIDX_SIZE, SegmentIndex, parse_moof, parse_sidx,
+};
 use crate::mp4::moov::{Movie, parse_moov};
 use crate::mp4::packets::{Packets, TrackPackets};
 use crate::mp4::tables::SampleCursor;
@@ -21,6 +26,10 @@ use crate::track::{FourCc, Track};
 pub const MAX_MOOV_SIZE: u64 = 1 << 30;
 /// The largest `ftyp` box read, in bytes.
 pub const MAX_FTYP_SIZE: u64 = 64 * 1024;
+/// Maximum number of top-level `sidx` boxes kept in memory.
+pub(crate) const MAX_SIDX_BOXES: usize = 4096;
+/// Maximum aggregate byte size of all `moof` boxes read in one file.
+pub(crate) const MAX_TOTAL_MOOF_BYTES: u64 = 64 * 1024 * 1024;
 
 /// An MP4 or QuickTime MOV demuxer over a seekable reader.
 ///
@@ -34,6 +43,7 @@ pub struct Demuxer<R> {
     major_brand: Option<FourCc>,
     compatible_brands: Vec<FourCc>,
     movie: Movie,
+    segment_index: Vec<SegmentIndex>,
 }
 
 impl Demuxer<BufReader<File>> {
@@ -59,6 +69,9 @@ impl<R: Read + Seek> Demuxer<R> {
         let mut major_brand = None;
         let mut compatible_brands = Vec::new();
         let mut moov: Option<(u64, Vec<u8>)> = None;
+        let mut segment_index: Vec<SegmentIndex> = Vec::new();
+        let mut moofs: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut total_moof_bytes = 0u64;
         let mut pos = 0u64;
         while input_len - pos >= 8 {
             let (kind, box_len) = top_level_header(&mut reader, pos, input_len)?;
@@ -86,11 +99,31 @@ impl<R: Read + Seek> Demuxer<R> {
                         read_box(&mut reader, pos, box_len, "moov", MAX_MOOV_SIZE)?,
                     ));
                 }
+                b"sidx" => {
+                    if segment_index.len() >= MAX_SIDX_BOXES {
+                        return Err(Error::mp4_too_large(
+                            "sidx",
+                            segment_index.len() as u64 + 1,
+                            MAX_SIDX_BOXES as u64,
+                        ));
+                    }
+                    let bytes = read_box(&mut reader, pos, box_len, "sidx", MAX_SIDX_SIZE)?;
+                    segment_index.push(parse_sidx(&bytes, pos)?);
+                }
                 b"moof" => {
-                    return Err(Error::Fragmented {
-                        path: "moof".to_owned(),
-                        offset: pos,
-                    });
+                    let next_total = total_moof_bytes.saturating_add(box_len);
+                    if next_total > MAX_TOTAL_MOOF_BYTES {
+                        return Err(Error::mp4_too_large(
+                            "moof",
+                            next_total,
+                            MAX_TOTAL_MOOF_BYTES,
+                        ));
+                    }
+                    total_moof_bytes = next_total;
+                    moofs.push((
+                        pos,
+                        read_box(&mut reader, pos, box_len, "moof", MAX_MOOF_SIZE)?,
+                    ));
                 }
                 _ => {}
             }
@@ -99,6 +132,11 @@ impl<R: Read + Seek> Demuxer<R> {
         let (moov_offset, moov_bytes) = moov.ok_or_else(|| Error::mp4_missing("moov"))?;
         let mut movie = parse_moov(&moov_bytes, moov_offset)?;
         drop(moov_bytes);
+
+        if !moofs.is_empty() {
+            apply_fragments(&mut movie, moofs)?;
+        }
+
         for (track, tables) in movie.tracks.iter().zip(&movie.tables) {
             if track.chapter_track {
                 let chapters = read_chapter_track(&mut reader, input_len, track, tables)?;
@@ -111,6 +149,7 @@ impl<R: Read + Seek> Demuxer<R> {
             major_brand,
             compatible_brands,
             movie,
+            segment_index,
         })
     }
 
@@ -169,6 +208,11 @@ impl<R> Demuxer<R> {
         &self.movie.chapters
     }
 
+    /// Top-level `sidx` segment indexes in file order.
+    pub fn segment_index(&self) -> &[SegmentIndex] {
+        &self.segment_index
+    }
+
     /// The input length in bytes.
     pub fn input_len(&self) -> u64 {
         self.input_len
@@ -204,6 +248,61 @@ impl<R> Demuxer<R> {
     pub fn into_inner(self) -> R {
         self.reader
     }
+}
+
+/// Parse all `moof` boxes in file order and append their samples to matching tracks.
+fn apply_fragments(movie: &mut Movie, moofs: Vec<(u64, Vec<u8>)>) -> Result<()> {
+    let available: Vec<u32> = movie.tracks.iter().map(|t| t.id).collect();
+    let track_index: HashMap<u32, usize> = movie
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id, i))
+        .collect();
+    let mut running_dts: HashMap<u32, i64> = HashMap::new();
+    let mut prev_implicit: Option<u64> = None;
+    let mut total_samples = 0usize;
+
+    for (moof_offset, bytes) in moofs {
+        let base_implicit = prev_implicit.unwrap_or(moof_offset);
+        let (_, samples, end_offset) = parse_moof(
+            &bytes,
+            moof_offset,
+            base_implicit,
+            movie.fragment_defaults.as_ref(),
+            &mut running_dts,
+        )?;
+        prev_implicit = Some(end_offset);
+
+        let next_samples = total_samples
+            .checked_add(samples.len())
+            .ok_or_else(|| Error::mp4_too_large("moof", u64::MAX, MAX_FRAGMENT_SAMPLES as u64))?;
+        if next_samples > MAX_FRAGMENT_SAMPLES {
+            return Err(Error::mp4_too_large(
+                "moof",
+                next_samples as u64,
+                MAX_FRAGMENT_SAMPLES as u64,
+            ));
+        }
+        total_samples = next_samples;
+
+        for sample in samples {
+            let Some(&slot) = track_index.get(&sample.track_id) else {
+                return Err(Error::TrackNotFound {
+                    track_id: sample.track_id,
+                    available,
+                });
+            };
+            if let Some(tables) = movie.tables.get_mut(slot) {
+                Arc::make_mut(tables).push_fragment_sample(sample);
+            }
+        }
+    }
+
+    for (track, tables) in movie.tracks.iter_mut().zip(&movie.tables) {
+        track.sample_count = tables.total_sample_count();
+    }
+    Ok(())
 }
 
 /// Read a top-level box header at `pos`. Returns the type and the whole box

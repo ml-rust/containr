@@ -13,12 +13,17 @@ pub mod error;
 pub mod matroska;
 pub mod metadata;
 pub mod packet;
+pub mod push;
 pub mod track;
 
 mod mac_language;
 #[cfg(any(feature = "mp4", feature = "mkv"))]
 mod read;
 
+#[cfg(feature = "dash")]
+pub mod dash;
+#[cfg(feature = "hls")]
+pub mod hls;
 #[cfg(feature = "mkv")]
 pub mod mkv;
 #[cfg(feature = "mp4")]
@@ -32,6 +37,7 @@ pub use metadata::{
     TagTarget,
 };
 pub use packet::{Lace, Packet};
+pub use push::{OwnedPacket, PushStatus};
 pub use track::{
     AudioInfo, CodecConfig, FourCc, Language, PixelAspect, SampleEntry, Timebase, Track, TrackKind,
     TrackReference, VideoInfo,

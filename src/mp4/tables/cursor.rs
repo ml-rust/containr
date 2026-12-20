@@ -38,14 +38,49 @@ impl SampleCursor {
 
     /// The next packet, or `None` past the last sample.
     pub fn next_packet(&mut self) -> Result<Option<Packet>> {
-        if self.failed || self.index >= self.tables.sample_count {
+        if self.failed || self.index >= self.tables.total_sample_count() {
             return Ok(None);
         }
-        let result = self.step();
+        let result = if self.index < self.tables.sample_count {
+            self.step()
+        } else {
+            self.step_fragment()
+        };
         if result.is_err() {
             self.failed = true;
         }
         result.map(Some)
+    }
+
+    fn step_fragment(&mut self) -> Result<Packet> {
+        let tables: &SampleTables = &self.tables;
+        let index = self.index;
+        let frag_idx = (index - tables.sample_count) as usize;
+        let sample = tables
+            .fragment_samples
+            .get(frag_idx)
+            .copied()
+            .ok_or_else(|| {
+                Error::mp4_inconsistent(
+                    format!("{}/moof", tables.path),
+                    format!("fragment sample {index} is missing"),
+                )
+            })?;
+        self.index += 1;
+        Ok(Packet {
+            track_id: tables.track_id,
+            index,
+            dts: Some(sample.dts),
+            pts: sample.pts,
+            duration: Some(u64::from(sample.duration)),
+            sync: sample.sync,
+            discardable: false,
+            discard_padding: None,
+            lace: None,
+            offset: sample.offset,
+            size: sample.size,
+            description_index: sample.description_index,
+        })
     }
 
     fn step(&mut self) -> Result<Packet> {
