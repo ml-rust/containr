@@ -4,28 +4,29 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Breaking
 
-- `hls::MediaPlaylist::init_segment` moved to `hls::MediaSegment::init_segment`, so read the initialization segment from each media segment.
-- `hls::InitSegment` has a new `key` field with the encryption key that applies to it, and keys are now shared through `Arc`.
-- `dash::MediaSegment::start_ns` is now a signed time from the start of the period, so add the period start to place a segment in the presentation.
+- HLS initialization segments moved from the media playlist to each media segment.
+- HLS initialization segments now carry the active encryption key, and encryption keys are reference counted.
+- DASH segment start times are now signed nanoseconds relative to the start of the enclosing period.
 
 ### Changed
 
-- `mp4::PushDemuxer` reads the sample tables as samples arrive, so its memory no longer grows with the number of samples.
+- MP4 streaming demuxing now reads sample tables incrementally as samples arrive instead of buffering every sample upfront.
 
 ### Fixed
 
-- `mp4::PushDemuxer` returns an error when the media data comes before `moov` or the stream ends before its samples, where it returned no packets and no error.
-- `mp4::PushDemuxer` reads files with empty samples, such as cleared subtitles, where it reported an inconsistent offset.
-- `dash::parse_mpd` computes segment counts and start times from exact ticks, where rounding could add a segment that does not exist and made start times drift.
-- `dash::parse_mpd` ends a period without a duration at the next period, where it used the length of the whole presentation.
-- `dash::parse_mpd` reads a negative `SegmentTimeline` repeat count as repeating to the next entry or the end of the period, where it returned an error.
-- `dash::parse_mpd` combines segment settings from the period, adaptation set and representation, and inherits width, height, frame rate and audio sampling rate.
-- `dash::parse_mpd` includes the `BaseURL` of the period and adaptation set in `Representation::base_url`, where it dropped them.
-- `dash::parse_mpd` subtracts `presentationTimeOffset` from the start times of `SegmentTimeline` segments.
-- `hls::parse_playlist` keeps every `#EXT-X-MAP`, where it kept only the last one.
-- `dash::parse_mpd` accepts durations with zero years or months, such as `P0Y0M0DT1M`.
+- MP4 streaming demuxing now reports an error when media data precedes the movie header or when the stream ends before declared samples arrive.
+- MP4 streaming demuxing now handles zero-length samples without reporting an inconsistent offset.
+- DASH manifest parsing now calculates segment counts and start times from exact ticks instead of rounded durations.
+- DASH manifest parsing now ends a period without an explicit duration at the next period start.
+- DASH manifest parsing now expands negative timeline repeat counts up to the next entry or period end.
+- DASH manifest parsing now inherits segment settings, base addresses, video dimensions, frame rates, and audio sampling rates across period, adaptation set, and representation levels.
+- DASH manifest parsing now subtracts presentation time offsets from timeline segment start times.
+- DASH manifest parsing now accepts ISO durations containing zero years or months.
+- HLS playlist parsing now preserves every initialization segment map instead of keeping only the last one.
 
 ## [0.1.3] - 2026-12-27
 
