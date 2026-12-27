@@ -55,3 +55,7 @@ required-features = ["mp4", "mkv"]
 [[test]]
 name = "hls_dash"
 required-features = ["hls", "dash"]
+
+[[test]]
+name = "damaged_fuzz"
+required-features = ["mp4", "mkv", "hls", "dash"]

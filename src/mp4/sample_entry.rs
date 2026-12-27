@@ -97,7 +97,7 @@ fn parse_entry(entry: &RawBox<'_>, path: &str, kind: TrackKind) -> Result<Sample
         TrackKind::Audio => {
             let (audio, children_at) = audio_fields(entry, path)?;
             parsed.audio = Some(audio);
-            parsed.codec_config = audio_config(entry.children(children_at, path)?, path)?;
+            parsed.codec_config = audio_config(entry.children(children_at, path)?, path, 0)?;
         }
         TrackKind::Subtitle | TrackKind::Data | TrackKind::Other => {}
     }
@@ -186,14 +186,30 @@ fn whole_hz(bits: u64) -> Option<u32> {
     u32::try_from(mantissa >> shift).ok()
 }
 
+/// Maximum nesting depth of QuickTime `wave` boxes inside an audio sample entry.
+const MAX_WAVE_DEPTH: usize = 32;
+
 /// Find the codec configuration of an audio entry, inside a QuickTime `wave`
 /// box when the entry has one.
-fn audio_config(children: Children<'_, '_>, path: &str) -> Result<Option<CodecConfig>> {
+fn audio_config(
+    children: Children<'_, '_>,
+    path: &str,
+    depth: usize,
+) -> Result<Option<CodecConfig>> {
+    if depth > MAX_WAVE_DEPTH {
+        return Err(Error::mp4_too_large(
+            path,
+            depth as u64,
+            MAX_WAVE_DEPTH as u64,
+        ));
+    }
     for child in children {
         let child = child?;
         if &child.kind.0 == b"wave" {
             let wave_path = format!("{path}/wave");
-            if let Some(config) = audio_config(child.children(0, &wave_path)?, &wave_path)? {
+            if let Some(config) =
+                audio_config(child.children(0, &wave_path)?, &wave_path, depth + 1)?
+            {
                 return Ok(Some(config));
             }
         } else if let Some(config) = codec_config(&child) {
@@ -362,5 +378,23 @@ mod tests {
         assert_eq!(whole_hz((-1f64).to_bits()), None);
         assert_eq!(whole_hz(f64::NAN.to_bits()), None);
         assert_eq!(whole_hz(4_294_967_296f64.to_bits()), None);
+    }
+
+    #[test]
+    fn deeply_nested_wave_boxes_return_too_large() {
+        let mut wave = entry(b"esds", &[0, 0, 0, 0, 3]);
+        for _ in 0..=MAX_WAVE_DEPTH + 4 {
+            wave = entry(b"wave", &wave);
+        }
+        let mut body = vec![0u8; AUDIO_V0_LEN];
+        body[16..18].copy_from_slice(&2u16.to_be_bytes());
+        body[18..20].copy_from_slice(&16u16.to_be_bytes());
+        body[24..28].copy_from_slice(&(48_000u32 << 16).to_be_bytes());
+        body.extend(wave);
+        let bytes = stsd(&[entry(b"mp4a", &body)], 1);
+        assert!(matches!(
+            parse(&bytes, TrackKind::Audio),
+            Err(Error::TooLarge { .. })
+        ));
     }
 }
