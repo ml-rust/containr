@@ -71,8 +71,9 @@ pub struct ByteRangeSegment {
 pub struct MediaSegment {
     /// Resolved segment URI.
     pub uri: String,
-    /// Segment start timestamp in nanoseconds, if known.
-    pub start_ns: Option<u64>,
+    /// Segment start in nanoseconds from the start of its period, if known. It is
+    /// negative when the segment begins before the period does.
+    pub start_ns: Option<i64>,
     /// Segment duration in nanoseconds, if known.
     pub duration_ns: Option<u64>,
     /// Optional inclusive byte range `(start, end)`.

@@ -87,7 +87,7 @@ main.mp4
     assert_eq!(media.playlist_type, Some(PlaylistType::Vod));
     assert!(media.end_list);
 
-    let init = media.init_segment.expect("init segment");
+    let init = (media.segments[0].init_segment.as_deref()).expect("init segment");
     assert_eq!(init.uri, "main.mp4");
     assert_eq!(
         init.byte_range,
@@ -114,7 +114,7 @@ main.mp4
         })
     );
     assert!(!media.segments[0].discontinuity);
-    assert_eq!(media.segments[0].key.as_ref(), Some(&expected_key));
+    assert_eq!(media.segments[0].key.as_deref(), Some(&expected_key));
 
     // Implicit contiguous offset: 720 + 1024 = 1744
     assert_eq!(media.segments[1].duration_ns, 5_500_000_001);
@@ -126,7 +126,7 @@ main.mp4
             offset: 1744
         })
     );
-    assert_eq!(media.segments[1].key.as_ref(), Some(&expected_key));
+    assert_eq!(media.segments[1].key.as_deref(), Some(&expected_key));
 
     // Implicit contiguous offset: 1744 + 2048 = 3792; discontinuity + key cleared
     assert_eq!(media.segments[2].duration_ns, 4_000_000_000);
@@ -140,6 +140,42 @@ main.mp4
     );
     assert!(media.segments[2].discontinuity);
     assert_eq!(media.segments[2].key, None);
+}
+
+#[test]
+fn hls_segments_keep_the_map_and_key_in_force() {
+    let input = "\
+#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+plain.ts
+#EXT-X-KEY:METHOD=AES-128,URI=\"a.key\",IV=0x01
+#EXT-X-MAP:URI=\"a.mp4\"
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+a1.m4s
+#EXTINF:4,
+a2.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI=\"b.mp4\"
+#EXTINF:4,
+b1.m4s
+";
+    let Playlist::Media(media) = parse_playlist(input).expect("valid media playlist") else {
+        panic!("expected media playlist");
+    };
+    let maps: Vec<_> = (media.segments.iter())
+        .map(|s| s.init_segment.as_deref().map(|i| i.uri.as_str()))
+        .collect();
+    assert_eq!(maps, [None, Some("a.mp4"), Some("a.mp4"), Some("b.mp4")]);
+
+    // A map is encrypted with the key in force where it stands.
+    let a = media.segments[1].init_segment.as_deref().unwrap();
+    let a_key = a.key.as_deref().and_then(|k| k.uri.as_deref());
+    assert_eq!(a_key, Some("a.key"));
+    assert_eq!(media.segments[1].key, None);
+    let b = media.segments[3].init_segment.as_deref().unwrap();
+    assert_eq!(b.key, None);
 }
 
 #[test]

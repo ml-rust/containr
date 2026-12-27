@@ -1,5 +1,7 @@
 //! Typed HLS playlist structures.
 
+use std::sync::Arc;
+
 /// Maximum number of media segments allowed in a single HLS media playlist.
 pub const MAX_SEGMENTS: usize = 100_000;
 
@@ -87,6 +89,9 @@ pub struct InitSegment {
     pub uri: String,
     /// Optional byte range inside the initialization resource.
     pub byte_range: Option<ByteRange>,
+    /// Encryption key in force at the `#EXT-X-MAP` tag, if any. It can differ from the
+    /// key of the segments.
+    pub key: Option<Arc<KeyInfo>>,
 }
 
 /// A byte range (`length@offset`) within a media resource.
@@ -123,7 +128,10 @@ pub struct MediaSegment {
     /// Whether `#EXT-X-DISCONTINUITY` preceded this segment.
     pub discontinuity: bool,
     /// Active encryption key from the preceding `#EXT-X-KEY`, if any.
-    pub key: Option<KeyInfo>,
+    pub key: Option<Arc<KeyInfo>>,
+    /// Initialization segment from the preceding `#EXT-X-MAP`, if any. Segments under the
+    /// same tag share it.
+    pub init_segment: Option<Arc<InitSegment>>,
 }
 
 /// An HLS media playlist.
@@ -139,8 +147,6 @@ pub struct MediaPlaylist {
     pub playlist_type: Option<PlaylistType>,
     /// Whether `#EXT-X-ENDLIST` is present.
     pub end_list: bool,
-    /// Optional initialization segment (`#EXT-X-MAP`).
-    pub init_segment: Option<InitSegment>,
     /// Ordered list of media segments.
     pub segments: Vec<MediaSegment>,
 }

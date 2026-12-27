@@ -7,7 +7,7 @@ fn mpd(attrs: &str, body: &str) -> Mpd {
     parse_mpd(&format!("<MPD {attrs}>{body}</MPD>")).expect("valid MPD")
 }
 
-fn starts(m: &Mpd, period: usize) -> Vec<u64> {
+fn starts(m: &Mpd, period: usize) -> Vec<i64> {
     m.periods[period].adaptation_sets[0].representations[0]
         .segments
         .iter()
@@ -78,6 +78,9 @@ fn negative_repeat_fills_to_the_next_entry_and_the_period_end() {
         .map(|s| s.uri.as_str())
         .collect();
     assert_eq!(uris, ["100", "120", "140", "160", "175", "190"]);
+    // Starts count from the period, as they do without a timeline.
+    let tenths: Vec<_> = starts(&m, 0).iter().map(|ns| ns / 100_000_000).collect();
+    assert_eq!(tenths, [0, 20, 40, 60, 75, 90]);
 
     // Without a known end the count cannot be worked out.
     let open = r#"<MPD type="dynamic"><Period><AdaptationSet><SegmentTemplate media="$Time$">
@@ -153,4 +156,17 @@ fn zero_years_and_months_are_a_valid_duration() {
     );
     assert_eq!(m.media_presentation_duration_ns, Some(86_402_500_000_000));
     assert!(parse_mpd(r#"<MPD mediaPresentationDuration="P1Y"/>"#).is_err());
+}
+
+#[test]
+fn a_segment_can_start_before_its_period() {
+    let m = mpd(
+        r#"mediaPresentationDuration="PT4S""#,
+        r#"<Period><AdaptationSet><SegmentTemplate timescale="3" presentationTimeOffset="10" media="$Time$">
+           <SegmentTimeline><S t="9" d="6" r="1"/></SegmentTimeline>
+           </SegmentTemplate><Representation id="v" bandwidth="1"/></AdaptationSet></Period>"#,
+    );
+    assert_eq!(starts(&m, 0), [-333_333_333, 1_666_666_666]);
+    let segs = &m.periods[0].adaptation_sets[0].representations[0].segments;
+    assert_eq!(segs[0].uri, "9");
 }

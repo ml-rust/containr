@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Breaking
+
+- `hls::MediaPlaylist::init_segment` moved to `hls::MediaSegment::init_segment`, so read the initialization segment from each media segment.
+- `hls::InitSegment` has a new `key` field with the encryption key that applies to it, and keys are now shared through `Arc`.
+- `dash::MediaSegment::start_ns` is now a signed time from the start of the period, so add the period start to place a segment in the presentation.
+
 ### Changed
 
 - `mp4::PushDemuxer` reads the sample tables as samples arrive, so its memory no longer grows with the number of samples.
@@ -17,6 +23,8 @@ All notable changes to this project are documented here. The format is based on 
 - `dash::parse_mpd` reads a negative `SegmentTimeline` repeat count as repeating to the next entry or the end of the period, where it returned an error.
 - `dash::parse_mpd` combines segment settings from the period, adaptation set and representation, and inherits width, height, frame rate and audio sampling rate.
 - `dash::parse_mpd` includes the `BaseURL` of the period and adaptation set in `Representation::base_url`, where it dropped them.
+- `dash::parse_mpd` subtracts `presentationTimeOffset` from the start times of `SegmentTimeline` segments.
+- `hls::parse_playlist` keeps every `#EXT-X-MAP`, where it kept only the last one.
 - `dash::parse_mpd` accepts durations with zero years or months, such as `P0Y0M0DT1M`.
 
 ## [0.1.3] - 2026-12-27

@@ -1,5 +1,7 @@
 //! HLS playlist parsing.
 
+use std::sync::Arc;
+
 use crate::error::{Container, Error, Result};
 use crate::hls::types::{
     ByteRange, InitSegment, KeyInfo, MAX_RENDITIONS, MAX_SEGMENTS, MAX_VARIANTS, MasterPlaylist,
@@ -70,12 +72,12 @@ struct ParserState {
     media_sequence: u64,
     playlist_type: Option<PlaylistType>,
     end_list: bool,
-    init_segment: Option<InitSegment>,
+    current_init: Option<Arc<InitSegment>>,
     segments: Vec<MediaSegment>,
     pending_segment: Option<PendingSegment>,
     pending_byte_range: Option<PendingByteRange>,
     pending_discontinuity: bool,
-    current_key: Option<KeyInfo>,
+    current_key: Option<Arc<KeyInfo>>,
     last_byte_range_end: Option<(String, u64)>,
 }
 
@@ -168,7 +170,6 @@ fn finalize_playlist(state: ParserState) -> Result<Playlist> {
             media_sequence: state.media_sequence,
             playlist_type: state.playlist_type,
             end_list: state.end_list,
-            init_segment: state.init_segment,
             segments: state.segments,
         }));
     }
@@ -215,7 +216,8 @@ fn parse_tag(state: &mut ParserState, line: &str, offset: u64) -> Result<()> {
         state.end_list = true;
     } else if let Some(val) = line.strip_prefix("#EXT-X-MAP:") {
         mark_media(state, "#EXT-X-MAP")?;
-        state.init_segment = Some(parse_map(val, offset)?);
+        let init = parse_map(val, state.current_key.clone(), offset)?;
+        state.current_init = Some(Arc::new(init));
     } else if let Some(val) = line.strip_prefix("#EXT-X-BYTERANGE:") {
         mark_media(state, "#EXT-X-BYTERANGE")?;
         state.pending_byte_range = Some(parse_pending_byte_range(val.trim(), offset)?);
@@ -224,7 +226,7 @@ fn parse_tag(state: &mut ParserState, line: &str, offset: u64) -> Result<()> {
         state.pending_discontinuity = true;
     } else if let Some(val) = line.strip_prefix("#EXT-X-KEY:") {
         mark_media(state, "#EXT-X-KEY")?;
-        state.current_key = parse_key(val, offset)?;
+        state.current_key = parse_key(val, offset)?.map(Arc::new);
     } else if let Some(val) = line.strip_prefix("#EXTINF:") {
         mark_media(state, "#EXTINF")?;
         state.pending_segment = Some(parse_extinf(val, offset)?);
@@ -291,6 +293,7 @@ fn handle_uri_line(state: &mut ParserState, uri: &str, line_offset: u64) -> Resu
             byte_range,
             discontinuity,
             key: state.current_key.clone(),
+            init_segment: state.current_init.clone(),
         });
         return Ok(());
     }
@@ -447,7 +450,7 @@ fn parse_playlist_type(val: &str, offset: u64) -> Result<PlaylistType> {
     }
 }
 
-fn parse_map(input: &str, offset: u64) -> Result<InitSegment> {
+fn parse_map(input: &str, key_in_force: Option<Arc<KeyInfo>>, offset: u64) -> Result<InitSegment> {
     let attrs = parse_attribute_list(input, "#EXT-X-MAP", offset)?;
     let mut uri = None;
     let mut byte_range = None;
@@ -483,6 +486,7 @@ fn parse_map(input: &str, offset: u64) -> Result<InitSegment> {
     Ok(InitSegment {
         uri: uri.ok_or_else(|| hls_missing("#EXT-X-MAP/URI"))?,
         byte_range,
+        key: key_in_force,
     })
 }
 

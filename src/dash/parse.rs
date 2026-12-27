@@ -372,7 +372,7 @@ fn parse_segment_list(
         // From the ticks, so that rounding does not add up over the list.
         let start_ns = duration
             .and_then(|ticks| ticks.checked_mul(segments.len() as u64))
-            .map(|ticks| ticks_to_ns(ticks, timescale, &elem.path, elem.offset))
+            .map(|ticks| start_to_ns(ticks, 0, timescale, elem))
             .transpose()?;
         segments.push(MediaSegment {
             uri,
@@ -426,6 +426,7 @@ fn parse_segment_template(
             bandwidth,
             timescale,
             start_number,
+            offset,
             period_end,
         )?;
         return Ok((init_segment, segs));
@@ -465,7 +466,7 @@ fn parse_segment_template(
             let time = i.saturating_mul(dur_ticks);
             segments.push(MediaSegment {
                 uri: expand_template(media_tpl, rep_id, bandwidth, number, time),
-                start_ns: Some(ticks_to_ns(time, timescale, &elem.path, elem.offset)?),
+                start_ns: Some(start_to_ns(time, 0, timescale, elem)?),
                 duration_ns: Some(seg_ns),
                 range: None,
             });
@@ -484,6 +485,7 @@ fn expand_timeline(
     bandwidth: u64,
     timescale: u64,
     start_number: u64,
+    time_offset: u64,
     period_end: Option<u64>,
 ) -> Result<Vec<MediaSegment>> {
     let mut segments = Vec::new();
@@ -557,7 +559,7 @@ fn expand_timeline(
 
         let dur_ns = ticks_to_ns(d, timescale, &s_elem.path, s_elem.offset)?;
         for _ in 0..repeat_count {
-            let start_ns = ticks_to_ns(current_time, timescale, &s_elem.path, s_elem.offset)?;
+            let start_ns = start_to_ns(current_time, time_offset, timescale, s_elem)?;
             segments.push(MediaSegment {
                 uri: expand_template(media_tpl, rep_id, bandwidth, current_number, current_time),
                 start_ns: Some(start_ns),
@@ -832,6 +834,20 @@ fn parse_fractional_seconds_ns(val: &str, path: &str, offset: u64) -> Result<u64
         scale /= 10;
     }
     Ok(ns)
+}
+
+/// Start of a segment at `time` ticks, in nanoseconds from the period start, which
+/// lies at `time_offset` ticks on the same clock.
+fn start_to_ns(time: u64, time_offset: u64, timescale: u64, elem: &XmlElement) -> Result<i64> {
+    let ns = ticks_to_ns(
+        time.abs_diff(time_offset),
+        timescale,
+        &elem.path,
+        elem.offset,
+    )?;
+    let ns = i64::try_from(ns)
+        .map_err(|_| dash_malformed(&elem.path, elem.offset, "timestamp overflows i64 ns"))?;
+    Ok(if time < time_offset { -ns } else { ns })
 }
 
 fn ticks_to_ns(ticks: u64, timescale: u64, path: &str, offset: u64) -> Result<u64> {
