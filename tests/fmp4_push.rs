@@ -1,6 +1,10 @@
 //! Integration tests for fragmented MP4 demuxing and sans-I/O `PushDemuxer`
 //! (both MP4/fMP4 and Matroska/WebM).
 
+#[allow(dead_code)]
+#[path = "common/synth.rs"]
+mod synth;
+
 use std::io::Cursor;
 
 use containr::error::Error;
@@ -453,4 +457,89 @@ fn push_demuxer_enforces_max_buffered_bytes() {
     let mut mkv_push = mkv::PushDemuxer::new(16);
     let err = mkv_push.push_bytes(&webm).expect_err("must enforce cap");
     assert!(matches!(err, Error::TooLarge { .. }), "got {err:?}");
+}
+
+#[test]
+fn a_faststart_file_streams_like_the_demuxer() {
+    let (data, _) = synth::movie(true);
+    let mut demuxer = mp4::Demuxer::open(Cursor::new(&data)).expect("open");
+    let expected: Vec<OwnedPacket> = demuxer
+        .packets()
+        .map(|packet| {
+            let packet = packet.expect("packet");
+            let data = demuxer.read_packet(&packet).expect("payload");
+            OwnedPacket { packet, data }
+        })
+        .collect();
+    for step in [1, 7, data.len()] {
+        let mut push = mp4::PushDemuxer::new(64 * 1024);
+        for chunk in data.chunks(step) {
+            push.push_bytes(chunk).expect("push");
+        }
+        push.finish().expect("finish");
+        let mut got: Vec<OwnedPacket> = std::iter::from_fn(|| push.pop_packet()).collect();
+        let mut expected = expected.clone();
+        got.sort_by_key(|p| (p.packet.track_id, p.packet.index));
+        expected.sort_by_key(|p| (p.packet.track_id, p.packet.index));
+        assert_eq!(got, expected, "chunks of {step}");
+    }
+}
+
+#[test]
+fn a_stream_with_its_moov_last_is_an_error() {
+    let (data, _) = synth::movie(false);
+    let mut push = mp4::PushDemuxer::new(64 * 1024);
+    let err = push
+        .push_bytes(&data)
+        .expect_err("the media data has gone by");
+    assert!(err.to_string().contains("faststart"), "{err}");
+    assert!(push.tracks().is_some());
+}
+
+#[test]
+fn a_stream_that_ends_before_its_samples_is_an_error() {
+    let (data, _) = synth::movie(true);
+    let moov_end = data.windows(4).position(|w| w == b"mdat").expect("mdat") - 4;
+    let mut push = mp4::PushDemuxer::new(64 * 1024);
+    push.push_bytes(&data[..moov_end]).expect("push");
+    assert!(push.finish().is_err());
+}
+
+#[test]
+fn an_empty_sample_streams_before_the_one_behind_it() {
+    let (data, _) = synth::movie(true);
+    let mut input = mp4::Demuxer::open(Cursor::new(&data)).expect("open");
+    let options = mp4::MuxOptions {
+        faststart: true,
+        ..Default::default()
+    };
+    let scale = options.movie_timescale;
+    let mut output = mp4::Muxer::new(Cursor::new(Vec::new()), options).expect("muxer");
+    let mut plans = Vec::new();
+    for track in input.tracks() {
+        let packets = input.track_packets(track.id).expect("track");
+        let packets: Vec<_> = packets.collect::<Result<_, _>>().expect("packets");
+        let plan = mp4::StreamCopy::plan(track, &packets, scale).expect("plan");
+        let id = output.add_track(plan.spec.clone()).expect("add");
+        plans.push((track.id, plan, id));
+    }
+    // The last track is behind the others in the order of ties.
+    let empty = plans.iter().map(|p| p.0).max().expect("tracks");
+    let mut count = 0;
+    for packet in input.packets() {
+        let packet = packet.expect("packet");
+        let (_, plan, id) = plans.iter().find(|p| p.0 == packet.track_id).expect("plan");
+        let data = match packet.track_id == empty {
+            true => Vec::new(),
+            false => input.read_packet(&packet).expect("read"),
+        };
+        let packet = plan.packet(&packet, &data).expect("plan");
+        output.write_packet(*id, &packet).expect("write");
+        count += 1;
+    }
+    let data = output.finish().expect("finish").into_inner();
+    let mut push = mp4::PushDemuxer::new(64 * 1024);
+    push.push_bytes(&data).expect("push");
+    push.finish().expect("finish");
+    assert_eq!(std::iter::from_fn(|| push.pop_packet()).count(), count);
 }

@@ -86,6 +86,11 @@ impl ChunkMap {
         Ok(Self { runs, offsets })
     }
 
+    /// Whether each chunk starts at or after the one before it.
+    pub fn ascends(&self) -> bool {
+        self.offsets.is_sorted()
+    }
+
     /// The number of samples the chunks hold.
     pub fn sample_count(&self, path: &str) -> Result<u64> {
         let chunk_count = self.offsets.len() as u64;

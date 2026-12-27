@@ -21,6 +21,13 @@ struct PendingSample {
     packet: Packet,
 }
 
+/// A track whose sample tables are read as its samples arrive.
+#[derive(Debug)]
+struct TableSamples {
+    next: Packet,
+    rest: SampleCursor,
+}
+
 #[derive(Debug)]
 enum State {
     Header,
@@ -45,6 +52,12 @@ enum State {
 /// Feed chunks of any size (including 1 byte at a time) to
 /// [`PushDemuxer::push_bytes`], then drain decoded packets with
 /// [`PushDemuxer::pop_packet`]. Call [`PushDemuxer::finish`] at end of stream.
+///
+/// The `moov` box must come before the media data, as in fragmented files and
+/// those written with `faststart`. Otherwise `push_bytes` returns an error once
+/// `moov` arrives: the media data has gone by, and [`Demuxer`] can read the file.
+///
+/// [`Demuxer`]: crate::mp4::Demuxer
 #[derive(Debug)]
 pub struct PushDemuxer {
     buf: StreamBuffer,
@@ -56,6 +69,9 @@ pub struct PushDemuxer {
     running_dts: HashMap<u32, i64>,
     next_index: HashMap<u32, u64>,
     prev_implicit_offset: Option<u64>,
+    /// Samples of `moov`, one read ahead for each track.
+    table_samples: Vec<TableSamples>,
+    /// Samples of fragments, and of tracks whose chunks are out of order.
     pending_samples: VecDeque<PendingSample>,
     total_fragment_samples: usize,
     active: Option<(PendingSample, Vec<u8>)>,
@@ -76,6 +92,7 @@ impl PushDemuxer {
             running_dts: HashMap::new(),
             next_index: HashMap::new(),
             prev_implicit_offset: None,
+            table_samples: Vec::new(),
             pending_samples: VecDeque::new(),
             total_fragment_samples: 0,
             active: None,
@@ -149,8 +166,7 @@ impl PushDemuxer {
                         "stream ended inside a sample",
                     ));
                 }
-                self.state = State::Done;
-                Ok(PushStatus::EndOfStream)
+                self.end()
             }
             State::Mdat { remaining: None } => {
                 if self.active.is_some() {
@@ -160,8 +176,7 @@ impl PushDemuxer {
                         "stream ended inside a sample",
                     ));
                 }
-                self.state = State::Done;
-                Ok(PushStatus::EndOfStream)
+                self.end()
             }
             State::Box { kind, offset, .. } => Err(Error::mp4_malformed(
                 kind.to_string(),
@@ -341,9 +356,10 @@ impl PushDemuxer {
                     ));
                 }
                 let movie = parse_moov(&bytes, offset)?;
-                self.seed_stbl_samples(&movie)?;
+                let seeded = self.seed_stbl_samples(&movie);
                 self.movie = Some(movie);
                 self.tracks_ready = true;
+                seeded?;
             }
             b"sidx" => {
                 if self.segment_index.len() >= MAX_SIDX_BOXES {
@@ -367,20 +383,91 @@ impl PushDemuxer {
         let mut seeded = Vec::new();
         for tables in &movie.tables {
             let mut cursor = SampleCursor::new(tables.clone());
+            if tables.chunks.ascends() {
+                if let Some(next) = cursor.next_packet()? {
+                    self.table_samples.push(TableSamples { next, rest: cursor });
+                }
+                continue;
+            }
             while let Some(packet) = cursor.next_packet()? {
+                if seeded.len() >= MAX_FRAGMENT_SAMPLES {
+                    return Err(Error::mp4_too_large(
+                        "moov",
+                        movie.tracks.iter().map(|t| t.sample_count).sum(),
+                        MAX_FRAGMENT_SAMPLES as u64,
+                    ));
+                }
                 seeded.push(PendingSample { packet });
             }
         }
-        if !seeded.is_empty() {
-            seeded.sort_by_key(|s| (s.packet.offset, s.packet.track_id));
-            self.pending_samples.extend(seeded);
-        }
+        seeded.sort_by_key(|s| stream_order(&s.packet));
+        self.pending_samples.extend(seeded);
         for track in &movie.tracks {
             if track.sample_count > 0 {
                 self.next_index.insert(track.id, track.sample_count);
             }
         }
-        Ok(())
+        let here = self.buf.consumed_offset();
+        match self.next_sample() {
+            Some((_, next)) if next.offset < here && next.size > 0 => Err(Error::mp4_inconsistent(
+                "moov",
+                format!(
+                    "the media data came first: a sample starts at offset {}, before stream offset {here}. Write the file with `faststart`, or read it with `mp4::Demuxer`",
+                    next.offset
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The pending sample that starts first, and the slot of `table_samples` that
+    /// holds it. `None` is the queue.
+    fn next_sample(&self) -> Option<(Option<usize>, &Packet)> {
+        let tables = self.table_samples.iter().enumerate();
+        let queued = self.pending_samples.front().map(|s| (None, &s.packet));
+        tables
+            .map(|(slot, track)| (Some(slot), &track.next))
+            .chain(queued)
+            .min_by_key(|(_, packet)| stream_order(packet))
+    }
+
+    /// Take the sample [`next_sample`](Self::next_sample) points at.
+    fn take_sample(&mut self, slot: Option<usize>) -> Result<Option<PendingSample>> {
+        let Some(slot) = slot else {
+            return Ok(self.pending_samples.pop_front());
+        };
+        let Some(track) = self.table_samples.get_mut(slot) else {
+            return Ok(None);
+        };
+        let packet = match track.rest.next_packet()? {
+            Some(next) => std::mem::replace(&mut track.next, next),
+            None => self.table_samples.swap_remove(slot).next,
+        };
+        Ok(Some(PendingSample { packet }))
+    }
+
+    /// End the stream: every sample must have arrived. Empty ones need no bytes.
+    fn end(&mut self) -> Result<PushStatus> {
+        while let Some((slot, next)) = self.next_sample() {
+            if next.size > 0 {
+                return Err(Error::mp4_malformed(
+                    "mdat",
+                    self.buf.consumed_offset(),
+                    format!(
+                        "stream ended before sample {} of track {}, which starts at offset {}",
+                        next.index, next.track_id, next.offset
+                    ),
+                ));
+            }
+            if let Some(sample) = self.take_sample(slot)? {
+                self.output.push_back(OwnedPacket {
+                    packet: sample.packet,
+                    data: Vec::new(),
+                });
+            }
+        }
+        self.state = State::Done;
+        Ok(PushStatus::EndOfStream)
     }
 
     fn handle_moof(&mut self, bytes: &[u8], moof_offset: u64) -> Result<()> {
@@ -442,7 +529,7 @@ impl PushDemuxer {
                 track.sample_count = track.sample_count.saturating_add(1);
             }
         }
-        added.sort_by_key(|s| (s.packet.offset, s.packet.track_id));
+        added.sort_by_key(|s| stream_order(&s.packet));
         self.pending_samples.extend(added);
         Ok(())
     }
@@ -500,7 +587,7 @@ impl PushDemuxer {
                 break;
             }
 
-            let Some(next) = self.pending_samples.front() else {
+            let Some((slot, next)) = self.next_sample() else {
                 // No pending samples: drain remaining mdat bytes.
                 let avail = self
                     .buf
@@ -517,7 +604,7 @@ impl PushDemuxer {
             };
 
             let head_offset = self.buf.consumed_offset();
-            let sample_offset = next.packet.offset;
+            let sample_offset = next.offset;
             if sample_offset > head_offset {
                 let gap = sample_offset - head_offset;
                 let avail = (self.buf.len() as u64).min(rem.unwrap_or(u64::MAX));
@@ -537,12 +624,12 @@ impl PushDemuxer {
                     "mdat",
                     format!(
                         "sample {} of track {} starts at offset {sample_offset}, before stream offset {head_offset}",
-                        next.packet.index, next.packet.track_id
+                        next.index, next.track_id
                     ),
                 ));
             }
 
-            if let Some(sample) = self.pending_samples.pop_front() {
+            if let Some(sample) = self.take_sample(slot)? {
                 let cap = sample.packet.size as usize;
                 let data = Vec::with_capacity(cap.min(self.buf.max_buffered_bytes()));
                 if cap == 0 {
@@ -567,6 +654,12 @@ impl PushDemuxer {
         };
         Ok(progressed)
     }
+}
+
+/// Where a sample comes in the stream. An empty one shares its offset with the
+/// sample behind it, and comes first.
+fn stream_order(packet: &Packet) -> (u64, bool, u32) {
+    (packet.offset, packet.size > 0, packet.track_id)
 }
 
 /// Parse a top-level MP4 box header without consuming bytes.

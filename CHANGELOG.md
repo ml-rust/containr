@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Changed
+
+- `mp4::PushDemuxer` reads the sample tables as samples arrive, so its memory no longer grows with the number of samples.
+
+### Fixed
+
+- `mp4::PushDemuxer` returns an error when the media data comes before `moov` or the stream ends before its samples, where it returned no packets and no error.
+- `mp4::PushDemuxer` reads files with empty samples, such as cleared subtitles, where it reported an inconsistent offset.
+
 ## [0.1.3] - 2026-12-27
 
 ### Added
