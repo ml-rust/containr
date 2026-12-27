@@ -96,7 +96,8 @@ pub struct Representation {
     pub audio_sampling_rate: Option<u32>,
     /// Codec strings declared on this representation (or inherited from its adaptation set).
     pub codecs: Vec<String>,
-    /// Representation `<BaseURL>` text, if present.
+    /// `<BaseURL>` text joined onto those of the adaptation set and period, if any is
+    /// present. Resolve it against [`Mpd::base_url`] and the manifest's own address.
     pub base_url: Option<String>,
     /// Optional initialization segment reference.
     pub init_segment: Option<ByteRangeSegment>,

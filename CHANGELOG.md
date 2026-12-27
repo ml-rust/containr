@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format is based on 
 
 - `mp4::PushDemuxer` returns an error when the media data comes before `moov` or the stream ends before its samples, where it returned no packets and no error.
 - `mp4::PushDemuxer` reads files with empty samples, such as cleared subtitles, where it reported an inconsistent offset.
+- `dash::parse_mpd` computes segment counts and start times from exact ticks, where rounding could add a segment that does not exist and made start times drift.
+- `dash::parse_mpd` ends a period without a duration at the next period, where it used the length of the whole presentation.
+- `dash::parse_mpd` reads a negative `SegmentTimeline` repeat count as repeating to the next entry or the end of the period, where it returned an error.
+- `dash::parse_mpd` combines segment settings from the period, adaptation set and representation, and inherits width, height, frame rate and audio sampling rate.
+- `dash::parse_mpd` includes the `BaseURL` of the period and adaptation set in `Representation::base_url`, where it dropped them.
+- `dash::parse_mpd` accepts durations with zero years or months, such as `P0Y0M0DT1M`.
 
 ## [0.1.3] - 2026-12-27
 

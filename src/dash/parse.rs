@@ -6,6 +6,7 @@ use crate::dash::types::{
 };
 use crate::dash::xml::{XmlElement, parse_xml};
 use crate::error::{Container, Error, Result};
+use crate::uri::{has_scheme, resolve_uri};
 
 const NS_PER_SEC: u64 = 1_000_000_000;
 const MAX_FORMAT_WIDTH: usize = 64;
@@ -76,9 +77,19 @@ pub fn parse_mpd(input: &str) -> Result<Mpd> {
 
     let base_url = read_base_url(&root);
 
-    let mut periods = Vec::new();
-    for p_elem in root.children_named("Period") {
-        periods.push(parse_period(p_elem, media_presentation_duration_ns)?);
+    let period_elems: Vec<&XmlElement> = root.children_named("Period").collect();
+    let mut periods = Vec::with_capacity(period_elems.len());
+    // Where the previous period ended, which is where one without `start` begins.
+    let mut previous_end = Some(0);
+    for (i, p_elem) in period_elems.iter().enumerate() {
+        let start = duration_attr(p_elem, "start")?.or(previous_end);
+        let next_start = match period_elems.get(i + 1) {
+            Some(next) => duration_attr(next, "start")?,
+            None => media_presentation_duration_ns,
+        };
+        let length = duration_attr(p_elem, "duration")?.or_else(|| next_start?.checked_sub(start?));
+        periods.push(parse_period(p_elem, length)?);
+        previous_end = start.zip(length).and_then(|(s, l)| s.checked_add(l));
     }
 
     Ok(Mpd {
@@ -91,21 +102,46 @@ pub fn parse_mpd(input: &str) -> Result<Mpd> {
     })
 }
 
-fn parse_period(elem: &XmlElement, mpd_duration_ns: Option<u64>) -> Result<Period> {
-    let id = elem.attr("id").map(str::to_string);
-    let start_ns = elem
-        .attr("start")
+fn duration_attr(elem: &XmlElement, name: &str) -> Result<Option<u64>> {
+    elem.attr(name)
         .map(|v| parse_iso_duration_ns(v, &elem.path, elem.offset))
-        .transpose()?;
-    let duration_ns = elem
-        .attr("duration")
-        .map(|v| parse_iso_duration_ns(v, &elem.path, elem.offset))
-        .transpose()?;
+        .transpose()
+}
 
-    let effective_duration = duration_ns.or(mpd_duration_ns);
+/// Joins a `BaseURL` onto the one from the level above. A relative result keeps
+/// its leading `..` segments, since the manifest's own address is not known here.
+fn join_base(base: Option<&str>, own: Option<String>) -> Option<String> {
+    let (Some(base), Some(own)) = (base, own.as_deref()) else {
+        return own.or_else(|| base.map(str::to_string));
+    };
+    if has_scheme(base) {
+        return Some(resolve_uri(base, own));
+    }
+    if own.is_empty() {
+        return Some(base.to_string());
+    }
+    if has_scheme(own) || own.starts_with('/') {
+        return Some(own.to_string());
+    }
+    let dir = base.rfind('/').map_or("", |i| &base[..=i]);
+    Some(format!("{dir}{own}"))
+}
+
+/// `length_ns` is the period's duration, declared or worked out from its neighbours.
+fn parse_period(elem: &XmlElement, length_ns: Option<u64>) -> Result<Period> {
+    let id = elem.attr("id").map(str::to_string);
+    let start_ns = duration_attr(elem, "start")?;
+    let duration_ns = duration_attr(elem, "duration")?;
+
+    let base_url = read_base_url(elem);
     let mut adaptation_sets = Vec::new();
     for as_elem in elem.children_named("AdaptationSet") {
-        adaptation_sets.push(parse_adaptation_set(as_elem, effective_duration)?);
+        adaptation_sets.push(parse_adaptation_set(
+            as_elem,
+            elem,
+            base_url.as_deref(),
+            length_ns,
+        )?);
     }
 
     Ok(Period {
@@ -118,6 +154,8 @@ fn parse_period(elem: &XmlElement, mpd_duration_ns: Option<u64>) -> Result<Perio
 
 fn parse_adaptation_set(
     elem: &XmlElement,
+    period: &XmlElement,
+    period_base: Option<&str>,
     period_duration_ns: Option<u64>,
 ) -> Result<AdaptationSet> {
     let content_type = elem.attr("contentType").map(str::to_string);
@@ -125,19 +163,15 @@ fn parse_adaptation_set(
     let codecs = elem.attr("codecs").map(parse_csv).unwrap_or_default();
     let lang = elem.attr("lang").map(str::to_string);
 
-    let inherited_template = elem.child("SegmentTemplate");
-    let inherited_list = elem.child("SegmentList");
-    let inherited_base = elem.child("SegmentBase");
+    let base_url = join_base(period_base, read_base_url(elem));
 
     let mut representations = Vec::new();
     for rep_elem in elem.children_named("Representation") {
         let rep = parse_representation(
-            rep_elem,
+            [rep_elem, elem, period],
             &codecs,
+            base_url.as_deref(),
             period_duration_ns,
-            inherited_template,
-            inherited_list,
-            inherited_base,
         )?;
         representations.push(rep);
     }
@@ -151,14 +185,15 @@ fn parse_adaptation_set(
     })
 }
 
+/// `levels` holds the representation, its adaptation set and its period.
 fn parse_representation(
-    elem: &XmlElement,
+    levels: [&XmlElement; 3],
     parent_codecs: &[String],
+    parent_base: Option<&str>,
     period_duration_ns: Option<u64>,
-    parent_template: Option<&XmlElement>,
-    parent_list: Option<&XmlElement>,
-    parent_base: Option<&XmlElement>,
 ) -> Result<Representation> {
+    let [elem, set, _] = levels;
+    let inherited = |name| elem.attr(name).or_else(|| set.attr(name));
     let id = elem
         .attr("id")
         .ok_or_else(|| dash_missing(&format!("{}/@id", elem.path)))?
@@ -168,37 +203,30 @@ fn parse_representation(
         .ok_or_else(|| dash_missing(&format!("{}/@bandwidth", elem.path)))
         .and_then(|v| parse_u64(v, &elem.path, elem.offset))?;
 
-    let width = elem
-        .attr("width")
+    let width = inherited("width")
         .map(|v| parse_u32(v, &elem.path, elem.offset))
         .transpose()?;
-    let height = elem
-        .attr("height")
+    let height = inherited("height")
         .map(|v| parse_u32(v, &elem.path, elem.offset))
         .transpose()?;
-    let frame_rate = elem
-        .attr("frameRate")
+    let frame_rate = inherited("frameRate")
         .map(|v| parse_frame_rate(v, &elem.path, elem.offset))
         .transpose()?;
-    let audio_sampling_rate = elem
-        .attr("audioSamplingRate")
+    let audio_sampling_rate = inherited("audioSamplingRate")
         .map(|v| parse_u32(v, &elem.path, elem.offset))
         .transpose()?;
     let codecs = elem
         .attr("codecs")
         .map(parse_csv)
         .unwrap_or_else(|| parent_codecs.to_vec());
-    let base_url = read_base_url(elem);
+    let base_url = join_base(parent_base, read_base_url(elem));
 
     let (init_segment, segments) = resolve_segments(
-        elem,
+        levels,
         &id,
         bandwidth,
         base_url.as_deref(),
         period_duration_ns,
-        parent_template,
-        parent_list,
-        parent_base,
     )?;
 
     Ok(Representation {
@@ -215,40 +243,78 @@ fn parse_representation(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One kind of segment description, nearest level first. An attribute or child
+/// missing from a level comes from the level above it.
+struct Inherited<'a>(Vec<&'a XmlElement>);
+
+impl<'a> Inherited<'a> {
+    fn attr(&self, name: &str) -> Option<&'a str> {
+        self.0.iter().find_map(|e| e.attr(name))
+    }
+
+    fn child(&self, name: &str) -> Option<&'a XmlElement> {
+        self.0.iter().find_map(|e| e.child(name))
+    }
+
+    /// The element errors are reported against.
+    fn nearest(&self) -> &'a XmlElement {
+        self.0[0]
+    }
+
+    fn timescale(&self) -> Result<u64> {
+        let Some(v) = self.attr("timescale") else {
+            return Ok(1);
+        };
+        let elem = self.nearest();
+        match parse_u64(v, &elem.path, elem.offset)? {
+            0 => Err(dash_malformed(
+                &elem.path,
+                elem.offset,
+                "timescale must be > 0",
+            )),
+            ts => Ok(ts),
+        }
+    }
+}
+
 fn resolve_segments(
-    rep_elem: &XmlElement,
+    levels: [&XmlElement; 3],
     rep_id: &str,
     bandwidth: u64,
     base_url: Option<&str>,
     period_duration_ns: Option<u64>,
-    parent_template: Option<&XmlElement>,
-    parent_list: Option<&XmlElement>,
-    parent_base: Option<&XmlElement>,
 ) -> Result<(Option<ByteRangeSegment>, Vec<MediaSegment>)> {
-    if let Some(tpl) = rep_elem.child("SegmentTemplate").or(parent_template) {
-        return parse_segment_template(tpl, rep_id, bandwidth, period_duration_ns);
-    }
-    if let Some(list) = rep_elem.child("SegmentList").or(parent_list) {
-        return parse_segment_list(list, base_url);
-    }
-    if let Some(base) = rep_elem.child("SegmentBase").or(parent_base) {
-        return parse_segment_base(base, base_url);
+    // The nearest level that describes segments decides which kind applies.
+    for level in levels {
+        for kind in ["SegmentTemplate", "SegmentList", "SegmentBase"] {
+            if level.child(kind).is_none() {
+                continue;
+            }
+            let found = Inherited(levels.iter().filter_map(|l| l.child(kind)).collect());
+            return match kind {
+                "SegmentTemplate" => {
+                    parse_segment_template(&found, rep_id, bandwidth, period_duration_ns)
+                }
+                "SegmentList" => parse_segment_list(&found, base_url),
+                _ => parse_segment_base(&found, base_url),
+            };
+        }
     }
     Ok((None, Vec::new()))
 }
 
 fn parse_segment_base(
-    elem: &XmlElement,
+    found: &Inherited,
     rep_base_url: Option<&str>,
 ) -> Result<(Option<ByteRangeSegment>, Vec<MediaSegment>)> {
-    let init_segment = elem
+    let elem = found.nearest();
+    let init_segment = found
         .child("Initialization")
         .map(parse_init_element)
         .transpose()?;
 
     let mut segments = Vec::new();
-    if let Some(idx_range_str) = elem.attr("indexRange") {
+    if let Some(idx_range_str) = found.attr("indexRange") {
         let range = parse_dash_byte_range(idx_range_str, &elem.path, elem.offset)?;
         segments.push(MediaSegment {
             uri: rep_base_url.unwrap_or_default().to_string(),
@@ -262,39 +328,31 @@ fn parse_segment_base(
 }
 
 fn parse_segment_list(
-    elem: &XmlElement,
+    found: &Inherited,
     rep_base_url: Option<&str>,
 ) -> Result<(Option<ByteRangeSegment>, Vec<MediaSegment>)> {
-    let init_segment = elem
+    let elem = found.nearest();
+    let init_segment = found
         .child("Initialization")
         .map(parse_init_element)
         .transpose()?;
 
-    let timescale = match elem.attr("timescale") {
-        Some(v) => {
-            let ts = parse_u64(v, &elem.path, elem.offset)?;
-            if ts == 0 {
-                return Err(dash_malformed(
-                    &elem.path,
-                    elem.offset,
-                    "timescale must be > 0",
-                ));
-            }
-            ts
-        }
-        None => 1,
-    };
-    let seg_duration_ns = elem
+    let timescale = found.timescale()?;
+    let duration = found
         .attr("duration")
-        .map(|v| {
-            let ticks = parse_u64(v, &elem.path, elem.offset)?;
-            ticks_to_ns(ticks, timescale, &elem.path, elem.offset)
-        })
+        .map(|v| parse_u64(v, &elem.path, elem.offset))
+        .transpose()?;
+    let seg_duration_ns = duration
+        .map(|ticks| ticks_to_ns(ticks, timescale, &elem.path, elem.offset))
         .transpose()?;
 
+    // The nearest level with entries supplies all of them.
+    let urls = (found.0.iter())
+        .find(|e| e.child("SegmentURL").is_some())
+        .into_iter()
+        .flat_map(|e| e.children_named("SegmentURL"));
     let mut segments = Vec::new();
-    let mut current_start_ns = Some(0u64);
-    for url_elem in elem.children_named("SegmentURL") {
+    for url_elem in urls {
         if segments.len() >= MAX_EXPANDED_SEGMENTS {
             return Err(dash_too_large(
                 &url_elem.path,
@@ -311,56 +369,56 @@ fn parse_segment_list(
             .attr("mediaRange")
             .map(|v| parse_dash_byte_range(v, &url_elem.path, url_elem.offset))
             .transpose()?;
+        // From the ticks, so that rounding does not add up over the list.
+        let start_ns = duration
+            .and_then(|ticks| ticks.checked_mul(segments.len() as u64))
+            .map(|ticks| ticks_to_ns(ticks, timescale, &elem.path, elem.offset))
+            .transpose()?;
         segments.push(MediaSegment {
             uri,
-            start_ns: seg_duration_ns.and(current_start_ns),
+            start_ns,
             duration_ns: seg_duration_ns,
             range,
         });
-        if let (Some(cur), Some(dur)) = (current_start_ns, seg_duration_ns) {
-            current_start_ns = cur.checked_add(dur);
-        }
     }
 
     Ok((init_segment, segments))
 }
 
 fn parse_segment_template(
-    elem: &XmlElement,
+    found: &Inherited,
     rep_id: &str,
     bandwidth: u64,
     period_duration_ns: Option<u64>,
 ) -> Result<(Option<ByteRangeSegment>, Vec<MediaSegment>)> {
-    let timescale = match elem.attr("timescale") {
-        Some(v) => {
-            let ts = parse_u64(v, &elem.path, elem.offset)?;
-            if ts == 0 {
-                return Err(dash_malformed(
-                    &elem.path,
-                    elem.offset,
-                    "timescale must be > 0",
-                ));
-            }
-            ts
-        }
-        None => 1,
-    };
-    let start_number = elem
+    let elem = found.nearest();
+    let timescale = found.timescale()?;
+    let start_number = found
         .attr("startNumber")
         .map(|v| parse_u64(v, &elem.path, elem.offset))
         .transpose()?
         .unwrap_or(1);
 
-    let init_segment = elem.attr("initialization").map(|tpl| ByteRangeSegment {
+    let init_segment = found.attr("initialization").map(|tpl| ByteRangeSegment {
         uri: Some(expand_template(tpl, rep_id, bandwidth, start_number, 0)),
         range: None,
     });
 
-    let Some(media_tpl) = elem.attr("media") else {
+    let Some(media_tpl) = found.attr("media") else {
         return Ok((init_segment, Vec::new()));
     };
 
-    if let Some(timeline) = elem.child("SegmentTimeline") {
+    if let Some(timeline) = found.child("SegmentTimeline") {
+        let offset = found
+            .attr("presentationTimeOffset")
+            .map(|v| parse_u64(v, &elem.path, elem.offset))
+            .transpose()?
+            .unwrap_or(0);
+        // The period's end on the timeline's own clock.
+        let period_end = period_duration_ns.and_then(|ns| {
+            let ticks = (ns as u128 * timescale as u128).div_ceil(NS_PER_SEC as u128);
+            u64::try_from(ticks).ok()?.checked_add(offset)
+        });
         let segs = expand_timeline(
             timeline,
             media_tpl,
@@ -368,11 +426,12 @@ fn parse_segment_template(
             bandwidth,
             timescale,
             start_number,
+            period_end,
         )?;
         return Ok((init_segment, segs));
     }
 
-    if let (Some(dur_attr), Some(total_ns)) = (elem.attr("duration"), period_duration_ns) {
+    if let (Some(dur_attr), Some(total_ns)) = (found.attr("duration"), period_duration_ns) {
         let dur_ticks = parse_u64(dur_attr, &elem.path, elem.offset)?;
         if dur_ticks == 0 {
             return Err(dash_malformed(
@@ -389,7 +448,10 @@ fn parse_segment_template(
                 "segment duration rounded to 0 ns",
             ));
         }
-        let count = total_ns.div_ceil(seg_ns);
+        // Counted in exact ticks: a rounded length would add a segment that does not exist.
+        let count =
+            (total_ns as u128 * timescale as u128).div_ceil(dur_ticks as u128 * NS_PER_SEC as u128);
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
         if count > MAX_EXPANDED_SEGMENTS as u64 {
             return Err(dash_too_large(
                 &elem.path,
@@ -403,7 +465,7 @@ fn parse_segment_template(
             let time = i.saturating_mul(dur_ticks);
             segments.push(MediaSegment {
                 uri: expand_template(media_tpl, rep_id, bandwidth, number, time),
-                start_ns: Some(i.saturating_mul(seg_ns)),
+                start_ns: Some(ticks_to_ns(time, timescale, &elem.path, elem.offset)?),
                 duration_ns: Some(seg_ns),
                 range: None,
             });
@@ -414,6 +476,7 @@ fn parse_segment_template(
     Ok((init_segment, Vec::new()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expand_timeline(
     timeline: &XmlElement,
     media_tpl: &str,
@@ -421,12 +484,14 @@ fn expand_timeline(
     bandwidth: u64,
     timescale: u64,
     start_number: u64,
+    period_end: Option<u64>,
 ) -> Result<Vec<MediaSegment>> {
     let mut segments = Vec::new();
     let mut current_time: u64 = 0;
     let mut current_number = start_number;
 
-    for s_elem in timeline.children_named("S") {
+    let mut entries = timeline.children_named("S").peekable();
+    while let Some(s_elem) = entries.next() {
         if let Some(t_str) = s_elem.attr("t") {
             current_time = parse_u64(t_str, &s_elem.path, s_elem.offset)?;
         }
@@ -451,15 +516,30 @@ fn expand_timeline(
                     )
                 })?;
                 if r < 0 {
-                    return Err(dash_malformed(
-                        &s_elem.path,
-                        s_elem.offset,
-                        format!("negative repeat count `r={r}` is not supported"),
-                    ));
+                    // Repeat up to the next entry, or to the end of the period.
+                    let next = entries
+                        .peek()
+                        .and_then(|e| e.attr("t").map(|t| (*e, t)))
+                        .map(|(e, t)| parse_u64(t, &e.path, e.offset))
+                        .transpose()?;
+                    let known_end = if entries.peek().is_some() {
+                        next
+                    } else {
+                        period_end
+                    };
+                    let end = known_end.ok_or_else(|| {
+                        dash_malformed(
+                            &s_elem.path,
+                            s_elem.offset,
+                            format!("repeat count `r={r}` needs a known end to repeat up to"),
+                        )
+                    })?;
+                    end.saturating_sub(current_time).div_ceil(d)
+                } else {
+                    (r as u64).checked_add(1).ok_or_else(|| {
+                        dash_too_large(&s_elem.path, u64::MAX, MAX_EXPANDED_SEGMENTS as u64)
+                    })?
                 }
-                (r as u64).checked_add(1).ok_or_else(|| {
-                    dash_too_large(&s_elem.path, u64::MAX, MAX_EXPANDED_SEGMENTS as u64)
-                })?
             }
             None => 1,
         };
@@ -646,6 +726,8 @@ fn parse_date_components(part: &str, mut total_ns: u64, path: &str, offset: u64)
                     .checked_add(add)
                     .ok_or_else(|| dash_malformed(path, offset, "duration overflows u64 ns"))?;
             }
+            // Their length varies, so only zero has a fixed value.
+            b'Y' | b'M' if num_str.bytes().all(|c| c == b'0') => {}
             b'Y' | b'M' => {
                 return Err(dash_malformed(
                     path,

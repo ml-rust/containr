@@ -6,7 +6,8 @@
 mod parse;
 mod types;
 
-pub use parse::{parse_playlist, resolve_uri};
+pub use crate::uri::resolve_uri;
+pub use parse::parse_playlist;
 pub use types::{
     ByteRange, InitSegment, KeyInfo, MAX_SEGMENTS, MasterPlaylist, MediaPlaylist, MediaRendition,
     MediaSegment, Playlist, PlaylistType, VariantStream,

@@ -28,6 +28,8 @@ pub mod hls;
 pub mod mkv;
 #[cfg(feature = "mp4")]
 pub mod mp4;
+#[cfg(any(feature = "hls", feature = "dash"))]
+mod uri;
 
 pub use colour::ContainerColour;
 pub use edit::{EditEntry, EditList};
