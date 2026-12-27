@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-27
+
+### Added
+
+- Fragmented MP4 demuxing now reads movie extension defaults, movie fragments, and top-level segment indexes with bounded sample and byte limits.
+- Streaming push demuxers for MP4, fragmented MP4, Matroska, and WebM process arbitrary input chunks under a caller-chosen buffer limit.
+- Optional HLS playlist parsing reads master and media playlists with exact integer nanosecond durations and rational frame rates.
+- Optional MPEG-DASH manifest parsing reads manifests with exact integer timing and bounded XML nesting.
+
+### Fixed
+
+- MP4 audio sample entries now reject deeply nested QuickTime wave containers to prevent stack overflow on damaged files.
+
 ## [0.1.2] - 2026-12-07
 
 ### Changed

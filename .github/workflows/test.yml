@@ -75,6 +75,9 @@ jobs:
           - { features: "mp4" }
           - { features: "mkv" }
           - { features: "mp4,mkv" }
+          - { features: "hls" }
+          - { features: "dash" }
+          - { features: "mp4,mkv,hls,dash" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
