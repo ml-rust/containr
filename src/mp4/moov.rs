@@ -92,7 +92,7 @@ pub(crate) fn parse_moov(bytes: &[u8], offset: u64) -> Result<Movie> {
 
     Ok(Movie {
         timescale: mvhd.timescale,
-        duration: mvhd.duration,
+        duration: mvhd.duration.unwrap_or(0),
         tracks,
         tables,
         metadata,

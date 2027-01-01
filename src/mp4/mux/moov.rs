@@ -200,7 +200,7 @@ fn trak(
         creation_time: 0,
         modification_time: 0,
         track_id: track.id,
-        duration: track_duration(track, movie.options.movie_timescale),
+        duration: Some(track_duration(track, movie.options.movie_timescale)),
         layer: 0,
         alternate_group: match spec.kind {
             TrackKind::Audio => 1,
@@ -319,7 +319,7 @@ pub(crate) fn build_moov(movie: &Movie<'_>, shift: u64) -> Result<Vec<u8>> {
         creation_time: 0,
         modification_time: 0,
         timescale,
-        duration,
+        duration: Some(duration),
         rate: FixedPoint::new(1, 0),
         volume: FixedPoint::new(1, 0),
         matrix: Matrix::default(),

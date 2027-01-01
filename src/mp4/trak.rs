@@ -115,7 +115,7 @@ pub(crate) fn parse_trak(
         kind,
         handler: Some(handler),
         timebase: Timebase::from_timescale(mdhd.timescale),
-        duration: Some(mdhd.duration),
+        duration: mdhd.duration,
         language,
         matrix: [m.a, m.b, m.u, m.c, m.d, m.v, m.x, m.y, m.w],
         display_width: fixed_u32(&tkhd.width),
