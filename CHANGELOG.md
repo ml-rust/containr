@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Changed
+
+- Updated the MP4 box parsing dependency to the latest release.
+
+### Fixed
+
+- MP4 demuxing now leaves unknown track durations unset instead of reporting a placeholder value.
+- MP4 reading now rejects overflowing box sizes and limits box nesting depth on damaged files.
+
 ## [0.2.0] - 2026-12-27
 
 ### Breaking
